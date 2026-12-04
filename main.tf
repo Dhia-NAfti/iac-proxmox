@@ -9,44 +9,58 @@ terraform {
 
 provider "proxmox" {
   endpoint = var.proxmox_endpoint
-  insecure = true
+  insecure = true # lab self-signed cert; remove in production
 }
 
-resource "proxmox_virtual_environment_vm" "ubuntu" {
-  name      = var.vm_name
-  node_name = var.proxmox_node
-  vm_id     = var.vm_id
+resource "proxmox_virtual_environment_vm" "fleet" {
+  for_each = var.vms
+
+  name        = each.key
+  description = "Managed by OpenTofu - role: ${each.value.role}"
+  node_name   = var.proxmox_node
+  vm_id       = each.value.vm_id
+  tags        = concat(each.value.tags, [terraform.workspace])
 
   clone {
-    vm_id = 9000
+    vm_id = var.template_id
+    full  = true
   }
 
   agent {
-    enabled = false
+    enabled = true
   }
 
   cpu {
-    cores = 1
+    cores = each.value.cores
+    type  = "host"
   }
 
   memory {
-    dedicated = 1024
+    dedicated = each.value.memory
   }
 
   network_device {
-    bridge = "vmbr0"
+    bridge  = each.value.bridge
+    model   = "virtio"
+    vlan_id = each.value.vlan_id
   }
 
   initialization {
     ip_config {
       ipv4 {
-        address = "dhcp"
+        address = each.value.ip
+        gateway = each.value.ip == "dhcp" ? null : each.value.gateway
       }
     }
 
+    dns {
+      servers = ["8.8.8.8", "1.1.1.1"]
+    }
+
     user_account {
-      username = "ubuntu"
-      password = "user"
+      username = var.vm_username
+      keys     = [trimspace(file(pathexpand(var.ssh_public_key_path)))]
+      password = var.vm_password
     }
   }
 

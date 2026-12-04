@@ -59,9 +59,9 @@ the actual values in your Proxmox environment before running commands.
 
 ``` text
 iac-proxmox/
-├── main.tf                         # Core infrastructure and VM resource definitions
-├── variables.tf                    # Input variable declarations
-├── outputs.tf                      # Values displayed after deployment
+├── main.tf                         # Multi-VM OpenTofu resource using for_each
+├── variables.tf                    # Input variables and VM fleet definition
+├── outputs.tf                      # VM IDs, IP addresses, and MAC addresses
 ├── main.tftest.hcl                 # OpenTofu plan-based tests
 ├── .gitignore                      # Excludes secrets and local state files
 ├── dev/
@@ -340,7 +340,81 @@ current shell and its child processes. Do not put the token in Git,
 README examples, screenshots, or shell scripts committed to the
 repository.
 
-## Phase 4: Configure and deploy the development VM
+## Phase 4: Configure SSH Key Authentication
+
+The project now prefers SSH-key authentication instead of a hardcoded VM password.
+
+Generate an Ed25519 key if needed:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""
+cat ~/.ssh/id_ed25519.pub
+```
+
+The private key remains on the workstation. Cloud-Init injects the public key into each cloned VM. The OpenTofu configuration keeps `vm_password` only as an optional sensitive fallback.
+
+## Phase 5: Multi-VM OpenTofu Configuration
+
+The original single hardcoded VM has been replaced with a VM map and `for_each`. Each VM can independently define its VM ID, CPU, memory, bridge, IP, gateway, VLAN, tags, and role.
+
+Example development fleet:
+
+```hcl
+vms = {
+  web-01 = {
+    vm_id   = 111
+    cores   = 1
+    memory  = 1024
+    bridge  = "vmbr1"
+    ip      = "10.10.10.111/24"
+    gateway = "10.10.10.1"
+    tags    = ["dev", "web"]
+    role    = "webserver"
+  }
+  db-01 = {
+    vm_id   = 112
+    cores   = 2
+    memory  = 2048
+    bridge  = "vmbr1"
+    ip      = "10.10.10.112/24"
+    gateway = "10.10.10.1"
+    tags    = ["dev", "database"]
+    role    = "database"
+  }
+  storage-01 = {
+    vm_id   = 113
+    cores   = 1
+    memory  = 1024
+    bridge  = "vmbr1"
+    ip      = "10.10.10.113/24"
+    gateway = "10.10.10.1"
+    tags    = ["dev", "storage"]
+    role    = "storage"
+  }
+}
+```
+
+The resource uses:
+
+```hcl
+for_each = var.vms
+
+agent {
+  enabled = true
+}
+
+network_device {
+  bridge  = each.value.bridge
+  model   = "virtio"
+  vlan_id = each.value.vlan_id
+}
+```
+
+`agent = true` is important because the Ubuntu template contains the QEMU Guest Agent and OpenTofu uses it for guest information and IP reporting.
+
+The internal `vmbr1` network is used for the cloned VMs because nested VMware NAT can drop unknown nested MAC addresses on `vmbr0`.
+
+## Phase 6: Deploy the Development Environment
 
 ### 4.1 Create local variable files
 
@@ -407,7 +481,7 @@ tofu apply -var-file="dev/terraform.tfvars"
 **Warning:** `tofu destroy` is destructive. Verify the current
 workspace, variable file, and plan before confirming.
 
-## Phase 5: Manage environments with workspaces
+## Phase 7: Manage Development and Staging Environments
 
 OpenTofu workspaces provide separate state instances for the same
 configuration. In this lab, the `default` workspace is used for
@@ -443,7 +517,7 @@ provide strong access-control or configuration isolation. For larger or
 production environments, consider separate root configurations and/or
 separate backends with appropriate permissions.
 
-## Phase 6: Test the infrastructure configuration
+## Phase 8: Test the Infrastructure Configuration
 
 Run the following checks from the project root:
 
@@ -464,7 +538,7 @@ creating real infrastructure when the test setup does not request an
 apply. Review the test file to understand exactly which operations it
 performs.
 
-## Phase 7: Run an AWS CDK synthesis lab locally
+## Phase 9: Run an AWS CDK Synthesis Lab Locally
 
 This optional exercise demonstrates how AWS CDK code can synthesize a
 CloudFormation template locally. Synthesis does not, by itself, deploy
@@ -496,7 +570,45 @@ The generated CloudFormation template is written under the project's
 `cdk.out` directory. This is a separate learning exercise and is not
 required to provision the Proxmox VMs.
 
-## Troubleshooting and verification
+## Migrating the Old Single VM
+
+The old resource was a single hardcoded resource such as:
+
+```text
+proxmox_virtual_environment_vm.ubuntu
+```
+
+The new configuration uses:
+
+```text
+proxmox_virtual_environment_vm.fleet
+```
+
+with `for_each = var.vms`.
+
+If the old resource still exists in OpenTofu state, remove it from state before using the new resource address:
+
+```bash
+tofu state rm proxmox_virtual_environment_vm.ubuntu
+```
+
+This command removes the resource from OpenTofu state; it does **not** delete the VM from Proxmox. For a disposable lab, the old VM can then be deleted and the new fleet deployed. If the VM contains important data, consider importing it into the new resource address instead of deleting it.
+
+## Updated Best-Practice Checklist
+
+- Prefer SSH public keys over VM passwords.
+- Keep `terraform.tfvars`, state files, API tokens, and private keys out of Git.
+- Use `sensitive = true` for the optional password variable.
+- Use `agent { enabled = true }` with the QEMU Guest Agent template.
+- Use `for_each` to manage a scalable VM fleet.
+- Define per-VM networking rather than hardcoding one bridge/IP.
+- Use `vmbr1` for the internal NAT network in this nested VMware lab.
+- Use tags, descriptions, and consistent names such as `web-01`, `db-01`, and `storage-01`.
+- Prefer scoped Proxmox permissions instead of `Administrator` for production.
+- Review `tofu plan` before every apply or destroy.
+- Keep OpenTofu responsible for infrastructure and use Ansible/cloud-init for software configuration inside VMs.
+
+## Troubleshooting and Verification
 
 Use these checks to narrow down common issues in this lab.
 
@@ -633,7 +745,7 @@ Make sure real `.tfvars` files, API tokens, and state files are not
 staged. Then commit:
 
 ``` bash
-git commit -m "docs: add infrastructure tests and comprehensive README"
+git commit -m "refactor: scale Proxmox infrastructure to multi-VM fleet"
 ```
 
 ## Learning outcomes
