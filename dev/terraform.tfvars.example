@@ -1,0 +1,5 @@
+proxmox_endpoint = "https://172.16.41.132:8006/"
+proxmox_node     = "pve"
+template_id      = 9000
+vm_id            = 101
+vm_name          = "ubuntu-dev"
